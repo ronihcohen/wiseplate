@@ -35,6 +35,13 @@ XF = 0.35        # crossfade between scenes
 CARD_DUR = 2.7   # chapter title card length
 LOGO = os.path.join(ROOT, "assets", "logo.png")
 
+# Layout and pacing. An episode can override any of these (a vertical Reel sets
+# SIZE = (1080, 1920) plus its own CAPTION, GAPS and FADE); YouTube episodes
+# leave them alone and get exactly these defaults.
+CAPTION = {"x": 960, "y": 1040, "max_w": 1460, "size": 44, "chars": 64}
+GAPS = {"lead": 0.5, "tail": 0.9, "same": 0.32, "switch": 0.5}  # seconds
+FADE = {"in": 0.4, "out": 0.8}  # whole-video fade from/to black; 0 = none
+
 EP = None
 TL = None
 
@@ -104,28 +111,29 @@ def build_timeline():
             s["chapter"] = ci
             s["ch"] = ch
             s["start"] = cur
-            t = cur + 0.5
+            t = cur + GAPS["lead"]
             lines = []
             prev_spk = None
             for spk, text, opts in sc["lines"]:
                 if prev_spk is not None:
-                    t += 0.32 if spk == prev_spk else 0.5
+                    t += GAPS["same"] if spk == prev_spk else GAPS["switch"]
                 say = opts.get("say", text)
                 v = voice_meta[spk]
                 wav = audio.tts(say, v["voice"], v["speed"])
                 dur = len(wav) / audio.SR
                 lines.append({"spk": spk, "text": text, "say": say, "opts": opts, "start": t, "dur": dur,
                               "end": t + dur, "wav": wav, "env": audio.envelope(wav, FPS),
-                              "chunks": split_caption(text)})
+                              "chunks": split_caption(text, CAPTION["chars"])})
                 t += dur
                 prev_spk = spk
-            t += 0.9
+            t += GAPS["tail"]
             s["dur"] = max(t - cur, sc.get("dur_min", 0))
             s["lines"] = lines
             els = []
             for el in sc.get("els", []):
                 e = dict(el)
-                e["_at"] = resolve(el.get("at", 0), lines)
+                # "pre": already on screen when the scene starts (a hook card at frame 1)
+                e["_at"] = cur - 1.0 if el.get("at") == "pre" else resolve(el.get("at", 0), lines)
                 e["_out"] = resolve(el.get("out"), lines)
                 if "strike" in el:
                     e["_strike"] = resolve(el["strike"], lines)
@@ -173,7 +181,7 @@ def background(ctx, ch, t):
     dark = ch.get("dark", False)
     ctx.set_source_rgba(*rgb(col))
     ctx.paint()
-    g = cairo.RadialGradient(960, 420, 100, 960, 540, 1200)
+    g = cairo.RadialGradient(W / 2, H * 0.39, 100, W / 2, H / 2, max(W, H) * 0.625)
     g.add_color_stop_rgba(0, 1, 1, 1, 0.0 if dark else 0.55)
     g.add_color_stop_rgba(1, 0, 0, 0, 0.25 if dark else 0.05)
     ctx.set_source(g)
@@ -188,10 +196,10 @@ def background(ctx, ch, t):
             ctx.arc(x, y, rnd.uniform(1.2, 3.2), 0, 2 * math.pi)
             ctx.fill()
         ctx.set_source_rgba(1, 0.96, 0.8, 0.9)
-        ctx.arc(1700, 150, 70, 0, 2 * math.pi)
+        ctx.arc(W - 220, 150, 70, 0, 2 * math.pi)
         ctx.fill()
         ctx.set_source_rgba(*rgb(col))
-        ctx.arc(1735, 130, 62, 0, 2 * math.pi)
+        ctx.arc(W - 185, 130, 62, 0, 2 * math.pi)
         ctx.fill()
         return
     # faint drifting seeds
@@ -216,17 +224,18 @@ def draw_card(ctx, sc, t):
     p1 = clamp((lt - 0.15) / 0.5)
     p2 = clamp((lt - 0.35) / 0.5)
     p3 = clamp((lt - 0.55) / 0.5)
-    gfx.text(ctx, f"PART {sc['num']}", 960, 300 + (1 - ease_out_cubic(p1)) * 30, 46, "fredoka", 600, "mint",
+    cx, cy = W / 2, H / 2
+    gfx.text(ctx, f"PART {sc['num']}", cx, cy - 240 + (1 - ease_out_cubic(p1)) * 30, 46, "fredoka", 600, "mint",
              alpha=p1)
-    gfx.emoji(ctx, ch.get("emoji", "🎃"), 960, 470, 190, ease_out_back(p2, 2.4), clamp(p2 * 3),
+    gfx.emoji(ctx, ch.get("emoji", "🎃"), cx, cy - 70, 190, ease_out_back(p2, 2.4), clamp(p2 * 3),
               math.sin(lt * 3) * 0.06)
-    gfx.text(ctx, ch["title"], 960, 680 + (1 - ease_out_cubic(p3)) * 40, 104, "fredoka", 700, "white",
-             max_w=1600, alpha=p3)
+    gfx.text(ctx, ch["title"], cx, cy + 140 + (1 - ease_out_cubic(p3)) * 40, 104, "fredoka", 700, "white",
+             max_w=W - 320, alpha=p3)
     # orange underline
     w = 260 * ease_out_cubic(clamp((lt - 0.8) / 0.5))
     if w > 1:
         ctx.set_source_rgba(*rgb("orange"))
-        gfx.rrect(ctx, 960 - w / 2, 770, w, 14, 7)
+        gfx.rrect(ctx, cx - w / 2, cy + 230, w, 14, 7)
         ctx.fill()
 
 
@@ -282,7 +291,7 @@ def pip_state(t, i):
         alpha = clamp(q * 3)
         scale = ease_out_back(q, 2.2)
     st = {"x": x, "y": y, "size": size * scale, "alpha": alpha, "mood": "happy", "mouth": 0.0, "talking": False,
-          "look": (clamp((960 - x) / 700, -1, 1) * 0.5, 0.15), "squash": 0.0, "wave": 0.0}
+          "look": (clamp((W / 2 - x) / 700, -1, 1) * 0.5, 0.15), "squash": 0.0, "wave": 0.0}
     for L in sc["lines"]:
         if L["spk"] != "P":
             if L["start"] <= t < L["end"]:
@@ -318,21 +327,22 @@ def draw_caption(ctx, t):
     a = clamp((t - c["start"]) / 0.12) * clamp((c["end"] + 0.25 - t) / 0.12)
     if a <= 0:
         return
-    surf = gfx.text_surface(c["text"], 44, "rubik", 500, "white", 1460)
+    surf = gfx.text_surface(c["text"], CAPTION["size"], "rubik", 500, "white", CAPTION["max_w"])
     w, h = surf.get_width() + 56, surf.get_height() + 24
-    y = 1040 - h / 2
+    cx = CAPTION["x"]
+    y = CAPTION["y"] - h / 2
     fill = "#4D6B1F" if c["spk"] == "P" else "#064E3B"
     ctx.set_source_rgba(*rgb(fill, 0.9 * a))
-    gfx.rrect(ctx, 960 - w / 2, y - h / 2, w, h, 22)
+    gfx.rrect(ctx, cx - w / 2, y - h / 2, w, h, 22)
     ctx.fill()
-    gfx.blit(ctx, surf, 960, y, 1, a)
+    gfx.blit(ctx, surf, cx, y, 1, a)
     if c["spk"] == "P":
         ls = gfx.text_surface("PIP", 28, "fredoka", 700, "#4D6B1F")
         lw = ls.get_width() + 30
         ctx.set_source_rgba(*rgb("#D9F99D", a))
-        gfx.rrect(ctx, 960 - w / 2 + 18, y - h / 2 - 22, lw, 40, 20)
+        gfx.rrect(ctx, cx - w / 2 + 18, y - h / 2 - 22, lw, 40, 20)
         ctx.fill()
-        gfx.blit(ctx, ls, 960 - w / 2 + 18 + lw / 2, y - h / 2 - 2, 1, a)
+        gfx.blit(ctx, ls, cx - w / 2 + 18 + lw / 2, y - h / 2 - 2, 1, a)
 
 
 def render_frame(t):
@@ -348,7 +358,7 @@ def render_frame(t):
         p = ease_in_out(lt / wipe)
         if sc["kind"] == "card":
             ctx.save()
-            ctx.arc(1660, 640, 2300 * p, 0, 2 * math.pi)
+            ctx.arc(W * 0.865, H * 0.593, max(W, H) * 1.2 * p, 0, 2 * math.pi)
             ctx.clip()
             draw_layer(ctx, sc, t)
             ctx.restore()
@@ -365,7 +375,8 @@ def render_frame(t):
                 st["alpha"], 0.0, st["squash"], st["wave"])
     draw_caption(ctx, t)
     # fade in/out of the whole video
-    edge = min(t / 0.4, (TL["total"] - t) / 0.8)
+    edge = min(t / FADE["in"] if FADE["in"] else 1.0,
+               (TL["total"] - t) / FADE["out"] if FADE["out"] else 1.0)
     if edge < 1:
         ctx.set_source_rgba(0, 0, 0, 1 - clamp(edge))
         ctx.paint()
@@ -461,7 +472,7 @@ def chapter_list():
 
 def thumbnail(path):
     """1280x720 YouTube thumbnail: big Pip, big words, one hard number."""
-    surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, W, H)
+    surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, 1920, 1080)  # drawn landscape whatever the video size
     ctx = cairo.Context(surf)
     g = cairo.RadialGradient(1350, 560, 50, 1350, 560, 1300)
     g.add_color_stop_rgb(0, *rgb("#FFF3C4")[:3])
@@ -526,7 +537,7 @@ def render_range(args):
 
 
 def main():
-    global EP, TL
+    global EP, TL, W, H, CAPTION, GAPS, FADE
     ap = argparse.ArgumentParser()
     ap.add_argument("episode")
     ap.add_argument("--stills", default="")
@@ -535,6 +546,11 @@ def main():
     ap.add_argument("--workers", type=int, default=max(1, os.cpu_count() or 1))
     a = ap.parse_args()
     EP = importlib.import_module(a.episode)
+    W, H = getattr(EP, "SIZE", (W, H))
+    CAPTION = {**CAPTION, **getattr(EP, "CAPTION", {})}
+    GAPS = {**GAPS, **getattr(EP, "GAPS", {})}
+    FADE = {**FADE, **getattr(EP, "FADE", {})}
+    vertical = H > W  # a Reel/Short: no YouTube thumbnail
     out = os.path.join(ROOT, "out", EP.SLUG)
     os.makedirs(out, exist_ok=True)
     if a.thumb:
@@ -543,7 +559,8 @@ def main():
     print("timeline + narration (Kokoro-82M)...", flush=True)
     TL = build_timeline()
     print(f"  duration {fmt_ts(TL['total'])} ({TL['total']:.1f}s), {len(TL['scenes'])} scenes", flush=True)
-    thumbnail(os.path.join(out, "thumbnail.jpg"))
+    if not vertical:
+        thumbnail(os.path.join(out, "thumbnail.jpg"))
     if a.stills:
         for s in a.stills.split(","):
             t = float(s)
